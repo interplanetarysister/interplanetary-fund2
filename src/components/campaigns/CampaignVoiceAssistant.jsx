@@ -6,7 +6,6 @@ import { secureInvokeLLM } from '@/lib/secureLLM';
 import { buildCampaignContext, COMPLIANCE_RULES } from '@/lib/campaignAI';
 import { campaignVoiceCommand, extractCampaignDetails, missingCampaignFields } from '@/lib/campaignVoiceCommands';
 import { useFeatureEnabled } from '@/lib/useFeatureEnabled';
-import { narrationSupported, speakNarration, stopNarration } from '@/lib/voiceNarration';
 import { Mic, MicOff, Volume2, VolumeX, Loader2 } from 'lucide-react';
 
 const HELP='Tell me your campaign purpose, then who it helps, then your goal or budget — say the amount, for example five thousand. I save each answer and ask for the next one. You can also say show five titles, choose the second title, write my story, create a picture, read my campaign, or save as a draft.';
@@ -24,19 +23,51 @@ export default function CampaignVoiceAssistant({ form, onPatch, onGenerateImage,
   const lock=useRef(false), recognition=useRef(null), mounted=useRef(true), generation=useRef(0), latestForm=useRef(form);
   latestForm.current=form;
   const speechSupported=typeof window!=='undefined' && Boolean(window.SpeechRecognition || window.webkitSpeechRecognition);
-  const synthesisSupported=narrationSupported();
+  const synthesisSupported=typeof window!=='undefined' && Boolean(window.speechSynthesis);
   const lastReply=history.filter(item=>item.role==='assistant').at(-1)?.text || '';
   useEffect(()=>{
     mounted.current=true;
-    return ()=>{mounted.current=false;generation.current++;recognition.current?.abort();stopNarration();};
+    return ()=>{mounted.current=false;generation.current++;recognition.current?.abort();window.speechSynthesis?.cancel();};
   },[]);
-  // Spoken replies use the site-wide narration voice — the clearest, warmest
-  // polished female voice the visitor's browser already provides — so every
-  // agent surface sounds the same.
-  const speak=(text,{force=false}={})=>{
-    if((!audio && !force) || !synthesisSupported) return;
-    const started=speakNarration(text,{token:'campaign-voice-assistant',onError:()=>{if(mounted.current)setNotice('Audio could not play. Read the response below or tap Read response.');}});
-    if(!started && mounted.current)setNotice('Spoken playback is unavailable in this browser.');
+  const voiceRef=useRef(null);
+  const pickVoice=()=>{
+    const voices=window.speechSynthesis?.getVoices?.() || [];
+    const english=voices.filter(v=>/^en([-_]|$)/i.test(String(v.lang || '')));
+    for(const name of ['Google US English','Samantha','Microsoft Aria','Microsoft Jenny','Microsoft Michelle','Karen','Serena']){
+      const match=english.find(v=>String(v.name || '').includes(name));
+      if(match)return match;
+    }
+    return english.find(v=>/female|natural/i.test(String(v.name || ''))) || english[0] || null;
+  };
+  useEffect(()=>{
+    const load=()=>{voiceRef.current=pickVoice();};
+    load();
+    window.speechSynthesis?.addEventListener?.('voiceschanged',load);
+    return ()=>window.speechSynthesis?.removeEventListener?.('voiceschanged',load);
+  },[]);
+  // Speak in short sentence groups: long answers keep natural pacing, the best
+  // available English voice is used, and every chunk is queued in order.
+  const speak=(text)=>{
+    if(!audio || !window.speechSynthesis) return;
+    window.speechSynthesis.cancel();
+    const sentences=String(text || '').replace(/\s+/g,' ').trim().match(/[^.!?]+[.!?]*/g) || [];
+    const chunks=[];let current='';
+    for(const sentence of sentences){
+      const next=(current+' '+sentence).trim();
+      if(next.length>190 && current){chunks.push(current);current=sentence.trim();}
+      else current=next;
+    }
+    if(current)chunks.push(current);
+    const speakChunk=(index)=>{
+      if(!mounted.current || index>=chunks.length) return;
+      const utterance=new SpeechSynthesisUtterance(chunks[index].slice(0,700));
+      if(voiceRef.current)utterance.voice=voiceRef.current;
+      utterance.lang='en-US';utterance.rate=0.98;utterance.pitch=1.02;
+      utterance.onend=()=>speakChunk(index+1);
+      utterance.onerror=(event)=>{if(mounted.current && !['canceled','interrupted'].includes(event.error))setNotice('Audio could not play. Read the response below or tap Read response.');};
+      window.speechSynthesis.speak(utterance);
+    };
+    speakChunk(0);
   };
   const reply=(text)=>{
     if(!mounted.current)return;
@@ -64,10 +95,10 @@ export default function CampaignVoiceAssistant({ form, onPatch, onGenerateImage,
     if(lock.current || saving)return;
     const text=String(raw || '').trim().slice(0,4000);if(!text)return;
     setReceipt('');
-    recognition.current?.abort();stopNarration();setListening(false);
+    recognition.current?.abort();window.speechSynthesis?.cancel();setListening(false);
     setInput('');setNotice('');setHistory(items=>[...items.slice(-39),{role:'user',text}]);
     const command=campaignVoiceCommand(text);
-    if(command.action==='stop'){reply('Stopped. Your campaign is unchanged.');stopNarration();return;}
+    if(command.action==='stop'){reply('Stopped. Your campaign is unchanged.');window.speechSynthesis?.cancel();return;}
     if(command.action==='help'){reply(HELP);return;}
     if(command.action==='review'){
       const missing=missingCampaignFields(form);
@@ -174,7 +205,7 @@ export default function CampaignVoiceAssistant({ form, onPatch, onGenerateImage,
   const listen=()=>{
     if(listening){recognition.current?.stop();return;}
     if(busy || saving)return;
-    stopNarration();setNotice('');
+    window.speechSynthesis?.cancel();setNotice('');
     const Recognition=window.SpeechRecognition || window.webkitSpeechRecognition;if(!Recognition)return;
     const session=new Recognition();recognition.current=session;
     session.lang='en-US';session.continuous=false;session.interimResults=false;
@@ -187,7 +218,7 @@ export default function CampaignVoiceAssistant({ form, onPatch, onGenerateImage,
   return <section className="rounded-2xl border border-cyan-300/40 bg-slate-950 p-4 sm:p-6 space-y-4 text-slate-100" aria-label="Voice campaign assistant">
     <div><p className="text-xs font-bold uppercase tracking-wider text-cyan-300">Simulated Alexa+ experience</p><h2 className="text-xl font-bold">Create your campaign by voice</h2><p className="text-sm text-slate-300">An IFund demonstration using your browser’s voice tools and IFund’s campaign AI. This is not connected to Amazon Alexa and does not use Alexa’s voice.</p></div>
     <p className="text-xs text-slate-300">Tap the microphone for each turn. Your browser may send speech to its speech service. IFund does not record or save microphone audio. Use typed commands whenever you prefer.</p>
-    <div className="flex gap-2 flex-wrap"><Button type="button" onClick={listen} disabled={!speechSupported || busy || saving} aria-pressed={listening}>{listening?<MicOff className="mr-2 h-4 w-4"/>:<Mic className="mr-2 h-4 w-4"/>}{listening?'Stop listening':'Tap to talk'}</Button><Button type="button" variant="outline" onClick={()=>{setAudio(value=>!value);stopNarration();}} aria-pressed={audio} disabled={!synthesisSupported}>{audio?<Volume2 className="mr-2 h-4 w-4"/>:<VolumeX className="mr-2 h-4 w-4"/>}Voice {audio?'on':'off'}</Button><Button type="button" variant="outline" disabled={!synthesisSupported} onClick={()=>speak(lastReply,{force:true})}>Read response</Button><Button type="button" variant="outline" onClick={()=>{recognition.current?.abort();stopNarration();setListening(false);}}>Stop audio</Button></div>
+    <div className="flex gap-2 flex-wrap"><Button type="button" onClick={listen} disabled={!speechSupported || busy || saving} aria-pressed={listening}>{listening?<MicOff className="mr-2 h-4 w-4"/>:<Mic className="mr-2 h-4 w-4"/>}{listening?'Stop listening':'Tap to talk'}</Button><Button type="button" variant="outline" onClick={()=>{setAudio(value=>!value);window.speechSynthesis?.cancel();}} aria-pressed={audio} disabled={!synthesisSupported}>{audio?<Volume2 className="mr-2 h-4 w-4"/>:<VolumeX className="mr-2 h-4 w-4"/>}Voice {audio?'on':'off'}</Button><Button type="button" variant="outline" disabled={!synthesisSupported} onClick={()=>speak(lastReply)}>Read response</Button><Button type="button" variant="outline" onClick={()=>{recognition.current?.abort();window.speechSynthesis?.cancel();setListening(false);}}>Stop audio</Button></div>
     {!speechSupported && <p role="status">This browser does not support microphone recognition. Type a command below; use a supported browser for the voice demo.</p>}
     {!synthesisSupported && <p role="status">Spoken replies are unavailable in this browser. All replies appear below.</p>}
     <div role="log" aria-label="Conversation transcript" aria-live="polite" className="max-h-72 overflow-y-auto space-y-3 rounded-xl border border-white/10 p-3">{history.map((item,index)=><p key={index} className="text-sm whitespace-pre-wrap break-words"><strong className={item.role==='user'?'text-violet-300':'text-cyan-300'}>{item.role==='user'?'You':'IFund'}: </strong>{item.text}</p>)}</div>

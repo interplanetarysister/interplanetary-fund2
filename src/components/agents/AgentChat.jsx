@@ -4,7 +4,6 @@ import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { Loader2, Send } from "lucide-react";
 import ReactMarkdown from "react-markdown";
-import SpeakButton from "@/components/voice/SpeakButton";
 import { Link } from "react-router-dom";
 import { createPortal } from "react-dom";
 
@@ -300,10 +299,7 @@ export default function AgentChat({ agentName, agentLabel, greeting, overlayMode
         <div className="bg-muted text-foreground border border-border rounded-2xl p-3 text-sm">{greeting}</div>
         {messages.filter((m) => m.content).map((m, i) => <div key={i} className={m.role === "user" ? "flex justify-end" : "flex justify-start"}>
           <div className={m.role === "user" ? "bg-gradient-to-r from-cyan-400 to-blue-600 text-white rounded-2xl rounded-br-sm px-4 py-2 max-w-[94%] sm:max-w-[88%] text-base leading-relaxed whitespace-pre-wrap break-words" : "bg-card text-card-foreground border border-border rounded-2xl rounded-bl-sm px-4 py-2 max-w-[94%] sm:max-w-[88%] text-base leading-relaxed break-words"}>
-            {m.role === "user" ? memberFacingPrompt(m.content) : <>
-              <ReactMarkdown className="text-base leading-relaxed space-y-3 break-words">{memberFacingReply(m.content)}</ReactMarkdown>
-              <SpeakButton text={memberFacingReply(m.content)} />
-            </>}
+            {m.role === "user" ? memberFacingPrompt(m.content) : <ReactMarkdown className="text-base leading-relaxed space-y-3 break-words">{memberFacingReply(m.content)}</ReactMarkdown>}
           </div>
         </div>)}
         {(sending || waitingForResponse || running) && <div className="flex justify-start"><div className="bg-card text-muted-foreground border border-border rounded-2xl px-4 py-2 text-sm flex items-center gap-2"><Loader2 className="w-4 h-4 animate-spin" /> Working…</div></div>}
